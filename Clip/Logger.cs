@@ -1,3 +1,6 @@
+using System.Collections;
+using System.Collections.Specialized;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Clip.Context;
@@ -296,6 +299,7 @@ public sealed class Logger : ILogger, IZeroLogger
                 if (fields != null) FieldExtractor.ExtractInto(fields, list);
                 var span = CollectionsMarshal.AsSpan(list);
                 var count = ProcessFields(span);
+                if (exception != null) exception = RedactException(exception);
                 WriteTo(level, message, span[..count], exception);
             }
             finally
@@ -343,6 +347,7 @@ public sealed class Logger : ILogger, IZeroLogger
                 foreach (var f in fields) list.Add(f);
                 var span = CollectionsMarshal.AsSpan(list);
                 var count = ProcessFields(span);
+                if (exception != null) exception = RedactException(exception);
                 WriteTo(level, message, span[..count], exception);
             }
             finally
@@ -437,6 +442,135 @@ public sealed class Logger : ILogger, IZeroLogger
                 // Redactor failure must not crash the pipeline
                 HandleInternalError(ex);
             }
+    }
+
+    //
+    // Exception redaction
+    //
+
+    // Inner exceptions deeper than this are dropped from the redacted copy rather than
+    // passed through unredacted.
+    private const int MaxRedactedExceptionDepth = 32;
+
+    /// <summary>Message logged in place of an exception's text when redacting it failed.</summary>
+    internal const string RedactionFailedMessage = "[exception redaction failed]";
+
+    // Runs the redactors over the exception's message and Data values, and over those of
+    // its inner exceptions. Returns the original instance when nothing changed, so sinks
+    // see the exception exactly as thrown.
+    private Exception RedactException(Exception exception)
+    {
+        if (_redactors == null) return exception;
+        try
+        {
+            return RedactException(exception, 0);
+        }
+        catch (Exception ex)
+        {
+            // Reading the exception failed (a Data value's ToString or a Message getter
+            // threw, or Data changed during enumeration). The original may hold text that
+            // was about to be redacted, so log only its type and stack trace.
+            HandleInternalError(ex);
+            return new RedactedException(
+                exception is RedactedException r ? r.OriginalType : exception.GetType(),
+                RedactionFailedMessage, new ListDictionary(), exception.StackTrace, [], exception.HResult);
+        }
+    }
+
+    private Exception RedactException(Exception exception, int depth)
+    {
+        var changed = false;
+
+        // Redacted inner exceptions; allocated only once one of them changes.
+        var innerCount = RedactedException.InnerCount(exception);
+        Exception[]? inners = null;
+        if (innerCount > 0 && depth + 1 >= MaxRedactedExceptionDepth)
+        {
+            inners = [];
+            changed = true;
+        }
+        else
+        {
+            for (var i = 0; i < innerCount; i++)
+            {
+                var inner = RedactedException.InnerAt(exception, i);
+                var redactedInner = RedactException(inner, depth + 1);
+                if (ReferenceEquals(redactedInner, inner)) continue;
+                inners ??= CopyInners(exception, innerCount);
+                inners[i] = redactedInner;
+                changed = true;
+            }
+        }
+
+        var message = exception.Message;
+        if (RedactText(ILogRedactor.ExceptionMessageKey, ref message)) changed = true;
+
+        var data = exception.Data;
+        ListDictionary? redactedData = null;
+        if (data.Count > 0)
+        {
+            foreach (DictionaryEntry entry in data)
+            {
+                var text = entry.Value?.ToString();
+                if (!RedactText(entry.Key.ToString() ?? "null", ref text)) continue;
+                redactedData ??= CopyData(data);
+                redactedData[entry.Key] = text;
+            }
+        }
+
+        if (!changed && redactedData == null) return exception;
+
+        var originalType = exception is RedactedException r ? r.OriginalType : exception.GetType();
+        return new RedactedException(originalType, message ?? "", redactedData ?? CopyData(data),
+            exception.StackTrace, inners ?? CopyInners(exception, innerCount), exception.HResult)
+        {
+            Source = exception.Source,
+            HelpLink = exception.HelpLink,
+        };
+
+        static ListDictionary CopyData(IDictionary source)
+        {
+            var copy = new ListDictionary();
+            foreach (DictionaryEntry e in source) copy[e.Key] = e.Value;
+            return copy;
+        }
+
+        static Exception[] CopyInners(Exception source, int count)
+        {
+            var copy = new Exception[count];
+            for (var i = 0; i < count; i++) copy[i] = RedactedException.InnerAt(source, i);
+            return copy;
+        }
+    }
+
+    // Passes the text to the redactors as a string field. Returns true if any of them
+    // replaced it; the replacement is written back as text.
+    private bool RedactText(string key, ref string? text)
+    {
+        var field = new Field(key, text!);
+        ApplyRedactors(ref field);
+        if (field.Type == FieldType.String && ReferenceEquals(field.RefValue, text)) return false;
+        text = FieldText(in field);
+        return true;
+    }
+
+    private static string? FieldText(in Field field)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        return field.Type switch
+        {
+            FieldType.String or FieldType.Object => field.RefValue?.ToString(),
+            FieldType.Bool => field.BoolValue ? "true" : "false",
+            FieldType.Int => field.IntValue.ToString(inv),
+            FieldType.Long => field.LongValue.ToString(inv),
+            FieldType.ULong => unchecked((ulong)field.LongValue).ToString(inv),
+            FieldType.Float => field.FloatValue.ToString(inv),
+            FieldType.Double => field.DoubleValue.ToString(inv),
+            FieldType.Decimal => field.DecimalValue.ToString(inv),
+            FieldType.Guid => field.GuidValue.ToString(),
+            FieldType.DateTime => new DateTime(field.LongValue, DateTimeKind.Utc).ToString("O", inv),
+            _ => null,
+        };
     }
 
     private void WriteTo(LogLevel level, string message, ReadOnlySpan<Field> fields, Exception? exception)
