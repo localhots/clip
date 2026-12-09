@@ -161,7 +161,7 @@ public sealed class JsonSink : ILogSink
     private void WriteException(LogBuffer buf, Exception ex, int depth = 0)
     {
         buf.WriteBytes("{\"type\":"u8);
-        buf.WriteJsonString(ex.GetType().FullName ?? ex.GetType().Name);
+        buf.WriteJsonString(RedactedException.TypeName(ex));
         buf.WriteBytes(",\"msg\":"u8);
         buf.WriteJsonString(ex.Message);
 

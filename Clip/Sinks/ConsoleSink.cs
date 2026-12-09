@@ -330,7 +330,7 @@ public sealed class ConsoleSink(ConsoleFormatConfig config, Stream? output = nul
 
     private void WriteException(LogBuffer buf, Exception ex, int depth = 0)
     {
-        buf.WriteString(ex.GetType().FullName ?? ex.GetType().Name);
+        buf.WriteString(RedactedException.TypeName(ex));
         buf.WriteBytes(": "u8);
         WriteUserText(buf, ex.Message, allowMultiline: true);
 

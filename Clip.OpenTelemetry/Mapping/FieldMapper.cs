@@ -214,7 +214,7 @@ internal static class FieldMapper
         attributes.Add(new KeyValue
         {
             Key = "exception.type",
-            Value = new AnyValue { StringValue = exception.GetType().FullName ?? exception.GetType().Name },
+            Value = new AnyValue { StringValue = RedactedException.TypeName(exception) },
         });
         attributes.Add(new KeyValue
         {

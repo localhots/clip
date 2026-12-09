@@ -224,6 +224,20 @@ public sealed class RedactorConfig
     }
 
     /// <summary>
+    /// Replaces the message of every logged exception, inner exceptions included, with
+    /// <paramref name="replacement"/>. Type names and stack traces stay visible.
+    /// To scrub only parts of the message, use <see cref="Pattern(string, string)"/>, which
+    /// also applies to exception messages. A log field or <see cref="Exception.Data"/> entry
+    /// named <see cref="ILogRedactor.ExceptionMessageKey"/> is masked as well.
+    /// </summary>
+    /// <param name="replacement">The replacement string for the exception message.</param>
+    public LoggerConfig ExceptionMessages(string replacement = "***")
+    {
+        _redactors.Add(new FieldRedactor([ILogRedactor.ExceptionMessageKey], replacement));
+        return _parent;
+    }
+
+    /// <summary>
     /// Redacts fields whose key matches any of the specified names (case-insensitive).
     /// Matching field values are replaced with <c>"***"</c>.
     /// </summary>

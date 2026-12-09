@@ -282,6 +282,26 @@ var logger = Logger.Create(c => c
     .WriteTo.Console());
 ```
 
+Redactors also apply to exceptions, so pass the exception to `Error` as usual
+(CLIP004) and let the configured redactors scrub it. Pattern redactors scrub the
+exception message, field redactors match `Exception.Data` entries by key, and
+inner exceptions are covered too, including every inner exception of an
+`AggregateException`. Custom redactors see the message as a field keyed
+`ILogRedactor.ExceptionMessageKey` (`"exception.message"`).
+
+Type names and stack traces are not redacted. Neither is extra text that some
+exception types add in their own `ToString()` beyond `Message` (the OTLP sink
+sends `ToString()` as `exception.stacktrace`); when a redacted copy is made, that
+extra text is dropped. When anything changes, sinks receive a
+`RedactedException` that keeps the original type name and stack trace.
+
+```csharp
+var logger = Logger.Create(c => c
+    .Redact.Pattern(@"Password=[^;]*", "Password=***")   // scrubs exception messages too
+    .Redact.ExceptionMessages()                            // or mask every exception message
+    .WriteTo.Console());
+```
+
 ## Context Scopes
 
 Attach fields to all log calls within a scope. Async-safe via `AsyncLocal`.
